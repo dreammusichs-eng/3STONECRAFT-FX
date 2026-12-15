@@ -74,7 +74,11 @@ TonecraftAudioProcessorEditor::TonecraftAudioProcessorEditor (TonecraftAudioProc
     drawEffectSelector.setSelectedId (1, juce::dontSendNotification);
     drawEffectSelector.setTooltip ("Escolhe o efeito do próximo traço desenhado na waveform.");
     addAndMakeVisible (drawEffectSelector);
-    drawEffectSelector.onChange = [this] { waveView.setDrawEffectIndex (drawEffectSelector.getSelectedId() - 1); };
+    drawEffectSelector.onChange = [this]
+    {
+        waveView.setDrawEffectIndex (drawEffectSelector.getSelectedId() - 1);
+        repaint();
+    };
     drawStatusLabel.setColour (juce::Label::textColourId, kDim);
     drawStatusLabel.setText ("Arma a captura e reproduz o áudio no host.", juce::dontSendNotification);
     addAndMakeVisible (drawStatusLabel);
@@ -146,7 +150,7 @@ TonecraftAudioProcessorEditor::TonecraftAudioProcessorEditor (TonecraftAudioProc
     updatePresetButton();
     updateFileLabel();
     setSize (1180, 800);
-    startTimerHz (30);
+    startTimerHz (12);
 }
 
 TonecraftAudioProcessorEditor::~TonecraftAudioProcessorEditor()
@@ -247,35 +251,41 @@ void TonecraftAudioProcessorEditor::timerCallback()
     proc.filePlayer.collectGarbage();
     waveView.repaint();
     repaint (meterArea);
-    for (auto& m : modules) repaint (m.area);   // actualiza o estado ON/OFF visível
 
+    juce::String status;
+    juce::String captureText;
     if (proc.isCapturing())
     {
-        captureButton.setButtonText ("Parar captura");
-        drawStatusLabel.setText (proc.getTakeSamples() >= proc.getTakeCapacity()
-            ? "Limite de captura atingido (180 s)." : "A capturar — reproduz o áudio no host.", juce::dontSendNotification);
+        captureText = "Parar captura";
+        status = proc.getTakeSamples() >= proc.getTakeCapacity()
+            ? "Limite de captura atingido (180 s)." : "A capturar — reproduz o áudio no host.";
     }
     else
     {
-        captureButton.setButtonText ("Capturar take");
+        captureText = "Capturar take";
         const double seconds = proc.getTakeSamples() / std::max (1.0, proc.getTakeSampleRate());
         if (proc.getRenderStatus() == 1)
-            drawStatusLabel.setText ("A renderizar em background…", juce::dontSendNotification);
+            status = "A renderizar em background…";
         else if (proc.getRenderStatus() == 2)
-            drawStatusLabel.setText ("WAV pronto — arrasta o clip para a playlist.", juce::dontSendNotification);
+            status = "WAV pronto — arrasta o clip para a playlist.";
         else if (proc.getRenderStatus() == 3)
-            drawStatusLabel.setText ("Erro ao renderizar: " + proc.getRenderError(), juce::dontSendNotification);
+            status = "Erro ao renderizar: " + proc.getRenderError();
         else if (proc.getTakeSamples() >= proc.getTakeCapacity())
-            drawStatusLabel.setText ("Limite de captura atingido (180 s).", juce::dontSendNotification);
+            status = "Limite de captura atingido (180 s).";
         else if (proc.getTakeSamples() > 0)
-            drawStatusLabel.setText ("Take: " + juce::String (seconds, 1) + " s | traços: "
-                                     + juce::String ((int) proc.getDrawStrokes().size()), juce::dontSendNotification);
+            status = "Take: " + juce::String (seconds, 1) + " s | traços: "
+                   + juce::String ((int) proc.getDrawStrokes().size());
         else
-            drawStatusLabel.setText ("Arma a captura e reproduz o áudio no host.", juce::dontSendNotification);
+            status = "Arma a captura e reproduz o áudio no host.";
     }
-    renderButton.setEnabled (proc.getTakeSamples() > 0 && proc.getRenderStatus() != 1);
-    dragClipButton.setEnabled (proc.getRenderStatus() == 2);
-    clearCaptureButton.setEnabled (proc.getRenderStatus() != 1);
+    if (captureButton.getButtonText() != captureText) captureButton.setButtonText (captureText);
+    if (drawStatusLabel.getText() != status) drawStatusLabel.setText (status, juce::dontSendNotification);
+    const bool canRender = proc.getTakeSamples() > 0 && proc.getRenderStatus() != 1;
+    if (renderButton.isEnabled() != canRender) renderButton.setEnabled (canRender);
+    const bool canDrag = proc.getRenderStatus() == 2;
+    if (dragClipButton.isEnabled() != canDrag) dragClipButton.setEnabled (canDrag);
+    const bool canClear = proc.getRenderStatus() != 1;
+    if (clearCaptureButton.isEnabled() != canClear) clearCaptureButton.setEnabled (canClear);
 }
 
 std::unique_ptr<TonecraftAudioProcessorEditor::Control>
