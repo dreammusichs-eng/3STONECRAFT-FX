@@ -15,6 +15,7 @@ public:
     explicit WaveformView (TonecraftAudioProcessor& p) : proc (p) {}
 
     void setSource (Source s) { source = s; resetView(); }
+    void setDrawEffectIndex (int i) noexcept { drawEffectIndex = juce::jlimit (0, 6, i); }
     Source getSource() const noexcept { return source; }
     void resetRegion();
     void resetView() { viewStart = 0.0; viewLen = 1.0; repaint(); }
@@ -39,4 +40,5 @@ private:
     Source source = Source::playlist;
     double viewStart = 0.0, viewLen = 1.0, dragAnchor = 0.0, dragCurrent = 0.0;
     bool hasDragged = false;
+    int drawEffectIndex = 0;
 };

@@ -136,8 +136,30 @@ void WaveformView::paint (juce::Graphics& g)
         hint ("Playlist: dá Play no FL Studio e o áudio que passa por este canal aparece aqui, na linha do tempo do arranjo. "
               "Arrasta para escolher a região e liga \"Efeitos só na região\".");
 
+    if (! isFile && proc.getTakeSamples() > 0)
+    {
+        static const juce::Colour colours[] = { juce::Colour (0xff4fc3f7), juce::Colour (0xffffb74d),
+            juce::Colour (0xffa1887f), juce::Colour (0xff81c784), juce::Colour (0xffba68c8),
+            juce::Colour (0xffef5350), juce::Colour (0xff4db6ac) };
+        static const char* names[] = { "CLEAN", "STUTTER", "TAPE", "THROW", "DOUBLER", "DEMON", "REVERSE" };
+        for (const auto& stroke : proc.getDrawStrokes())
+        {
+            const float x0 = fracToX (stroke.startSeconds / T), x1 = fracToX (stroke.endSeconds / T);
+            const auto bounds = juce::Rectangle<float> (x0, 0.0f, std::max (2.0f, x1 - x0), (float) h);
+            const auto colour = colours[juce::jlimit (0, 6, stroke.effectIndex)];
+            g.setColour (colour.withAlpha (0.23f));
+            g.fillRect (bounds);
+            g.setColour (colour);
+            g.drawRect (bounds, 1.5f);
+            g.setFont (juce::Font (juce::FontOptions (10.0f).withStyle ("Bold")));
+            g.drawText (names[juce::jlimit (0, 6, stroke.effectIndex)],
+                        (int) x0 + 3, 14, std::max (45, (int) (x1 - x0) - 6), 14,
+                        juce::Justification::centredLeft, false);
+        }
+    }
+
     double ra, rb;
-    if (getRegion (ra, rb))
+    if ((isFile || proc.getTakeSamples() <= 0) && getRegion (ra, rb))
     {
         const float rx0 = fracToX (ra), rx1 = fracToX (rb);
         g.setColour (juce::Colour (0xffffb74d).withAlpha (0.18f));
@@ -172,14 +194,31 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
     if (total() <= 0.0) return;
     dragCurrent = juce::jlimit (0.0, 1.0, xToFrac ((float) e.x));
     hasDragged = true;
-    setRegion (std::min (dragAnchor, dragCurrent), std::max (dragAnchor, dragCurrent), false);
+    if (source == Source::playlist && proc.getTakeSamples() > 0)
+    {
+        if (proc.isCapturing()) return;
+    }
+    else
+        setRegion (std::min (dragAnchor, dragCurrent), std::max (dragAnchor, dragCurrent), false);
     repaint();
 }
 
 void WaveformView::mouseUp (const juce::MouseEvent&)
 {
     if (hasDragged)
-        setRegion (std::min (dragAnchor, dragCurrent), std::max (dragAnchor, dragCurrent), true);
+    {
+        if (source == Source::playlist && proc.getTakeSamples() > 0)
+        {
+            if (! proc.isCapturing())
+            {
+                const double T = total();
+                proc.addDrawStroke (std::min (dragAnchor, dragCurrent) * T,
+                                    std::max (dragAnchor, dragCurrent) * T, drawEffectIndex);
+            }
+        }
+        else
+            setRegion (std::min (dragAnchor, dragCurrent), std::max (dragAnchor, dragCurrent), true);
+    }
     hasDragged = false;
 }
 

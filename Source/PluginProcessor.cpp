@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "Parameters.h"
+#include <limits>
 
 TonecraftAudioProcessor::TonecraftAudioProcessor()
     : AudioProcessor (BusesProperties()
@@ -41,6 +42,12 @@ TonecraftAudioProcessor::TonecraftAudioProcessor()
     P.masterGain = raw ("master_gain"); P.masterBpm = raw ("master_bpm");
 }
 
+TonecraftAudioProcessor::~TonecraftAudioProcessor()
+{
+    stopCapture();
+    if (renderThread.joinable()) renderThread.join();
+}
+
 bool TonecraftAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto& out = layouts.getMainOutputChannelSet();
@@ -52,6 +59,13 @@ void TonecraftAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
 {
     currentSampleRate = sampleRate;
     const int maxBlock = std::max (1, samplesPerBlock);
+
+    // O take é reservado antes de iniciar a captura; o callback nunca redimensiona buffers.
+    takeSampleRate = sampleRate;
+    takeCapacity = std::max (1, (int) std::min (sampleRate * 180.0, (double) std::numeric_limits<int>::max() / 2));
+    takeBuffer.setSize (2, takeCapacity, false, true, false);
+    takeSamples.store (0);
+    takeChannels.store (std::min (2, std::max (1, getTotalNumInputChannels())));
 
     for (auto& s : slots) s.fx->prepare (sampleRate, maxBlock, 2);
     wetBuffer.setSize (2, maxBlock, false, true, false);   // alocações de buffers só aqui
@@ -119,28 +133,60 @@ void TonecraftAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     const bool started = playing && ! wasPlaying;
     hostTimeSec.store (timeSec);
     hostTimeValid.store (timeOK);
+    hostPlaying.store (playing);
+
+    const unsigned int captureEpoch = captureGeneration.load (std::memory_order_acquire);
+    const bool dryCapture = captureArmed.load (std::memory_order_acquire);
+    // A captura é seca (ToneDraw-style); fora dela, mantém-se o processamento normal do plugin.
+    if (playing && timeOK)
+    {
+        capture.write (buffer.getArrayOfReadPointers(), std::min (2, numCh), numSamples, timeSec, currentSampleRate);
+        if (captureArmed.load (std::memory_order_acquire))
+        {
+            captureWriting.store (true, std::memory_order_release);
+            if (captureArmed.load (std::memory_order_acquire)
+                && captureGeneration.load (std::memory_order_acquire) == captureEpoch)
+            {
+                const int start = takeSamples.load (std::memory_order_relaxed);
+                const int count = std::min (numSamples, std::max (0, takeCapacity - start));
+                const int channels = std::min (2, std::max (1, getTotalNumInputChannels()));
+                if (start == 0)
+                {
+                    takeStartSeconds.store (timeSec, std::memory_order_relaxed);
+                    takeBpm.store (bpm, std::memory_order_relaxed);
+                    takeChannels.store (channels, std::memory_order_relaxed);
+                }
+                for (int c = 0; c < channels; ++c)
+                {
+                    const int sourceChannel = std::min (c, numCh - 1);
+                    takeBuffer.copyFrom (c, start, buffer, sourceChannel, 0, count);
+                }
+                takeSamples.store (start + count, std::memory_order_release);
+                if (start + count >= takeCapacity) captureArmed.store (false, std::memory_order_release);
+            }
+            captureWriting.store (false, std::memory_order_release);
+        }
+    }
+
+    inPeak.store (std::max (peakOf(), inPeak.load() * decay));
+    if (dryCapture)
+    {
+        outPeak.store (std::max (peakOf(), outPeak.load() * decay));
+        wasPlaying = playing;
+        return;
+    }
 
     // Ficheiro importado: somado à entrada antes da cadeia de efeitos.
     const bool followHost = P.flSync->load() > 0.5f;
     filePlayer.process (buffer, P.flPlay->load() > 0.5f && (! followHost || playing), P.flLoop->load() > 0.5f,
                         tc::dbToGain (P.flGain->load()), followHost && started, currentSampleRate);
 
-    inPeak.store (std::max (peakOf(), inPeak.load() * decay));
-
-    // Captura do áudio que passa pelo canal, na linha do tempo da playlist.
-    if (playing && timeOK)
-        capture.write (buffer.getArrayOfReadPointers(), numCh, numSamples, timeSec, currentSampleRate);
-
     updateEffectParams (bpm);
     if (started) for (auto& s : slots) s.fx->onTransportStart (ppq);
     wasPlaying = playing;
 
     masterSm.setTargetValue (tc::dbToGain (P.masterGain->load()));
-
-    // Efeitos só dentro da região da playlist (se activo e houver região e transporte a tocar).
     const bool regionOn = P.regionOnly->load() > 0.5f && playing && timeOK && tlEnd.load() > tlStart.load() + 0.01;
-
-    // Se o host enviar blocos maiores do que o declarado, processa em fatias (sem alocar).
     const int maxChunk = std::max (1, wetBuffer.getNumSamples());
     for (int start = 0; start < numSamples; start += maxChunk)
     {
@@ -148,7 +194,6 @@ void TonecraftAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
         juce::AudioBuffer<float> sub (buffer.getArrayOfWritePointers(), numCh, start, len);
         processChunk (sub, timeSec + (double) start / std::max (1.0, currentSampleRate), regionOn);
     }
-
     outPeak.store (std::max (peakOf(), outPeak.load() * decay));
 }
 
@@ -247,6 +292,141 @@ void TonecraftAudioProcessor::clearFile()
     apvts.state.removeProperty ("regionEnd", nullptr);
 }
 
+bool TonecraftAudioProcessor::startCapture()
+{
+    if (renderStatus.load (std::memory_order_acquire) == 1 || takeCapacity <= 0) return false;
+    stopCapture();
+    renderedFile = juce::File();
+    renderError.clear();
+    renderStatus.store (0, std::memory_order_release);
+    takeSamples.store (0, std::memory_order_relaxed);
+    takeStartSeconds.store (0.0, std::memory_order_relaxed);
+    clearDrawStrokes();
+    captureArmed.store (true, std::memory_order_release);
+    return true;
+}
+
+void TonecraftAudioProcessor::stopCapture()
+{
+    captureArmed.store (false, std::memory_order_release);
+    captureGeneration.fetch_add (1, std::memory_order_acq_rel);
+    while (captureWriting.load (std::memory_order_acquire)) std::this_thread::yield();
+}
+
+void TonecraftAudioProcessor::clearTake()
+{
+    if (renderStatus.load (std::memory_order_acquire) == 1) return;
+    stopCapture();
+    renderedFile = juce::File();
+    renderError.clear();
+    renderStatus.store (0, std::memory_order_release);
+    takeSamples.store (0, std::memory_order_release);
+    takeStartSeconds.store (0.0, std::memory_order_relaxed);
+    clearDrawStrokes();
+    capture.clear();
+}
+
+bool TonecraftAudioProcessor::addDrawStroke (double startSec, double endSec, int effectIndex)
+{
+    if (isCapturing() || getTakeSamples() <= 0 || renderStatus.load() == 1 || effectIndex < 0 || effectIndex > 6)
+        return false;
+    if (endSec < startSec) std::swap (startSec, endSec);
+    const double start = getTakeStartSeconds();
+    const double end = start + (double) getTakeSamples() / std::max (1.0, takeSampleRate);
+    startSec = std::max (start, startSec);
+    endSec = std::min (end, endSec);
+    if (endSec - startSec < 0.005) return false;
+
+    static const char* const ids[7][7] = {
+        { "clean_mix", "clean_gain", "clean_lowcut", "clean_low", "clean_mid", "clean_high", nullptr },
+        { "stutter_mix", "stutter_div", "stutter_reps", "stutter_gate", nullptr, nullptr, nullptr },
+        { "tape_mix", "tape_drive", "tape_warmth", "tape_tone", "tape_wow", "tape_flutter", "tape_noise" },
+        { "throw_mix", "throw_sync", "throw_time", "throw_div", "throw_fb", "throw_tone", "throw_pp" },
+        { "doubler_mix", "doubler_width", "doubler_delay", "doubler_detune", nullptr, nullptr, nullptr },
+        { "demon_mix", "demon_mode", "demon_drive", "demon_tone", "demon_level", nullptr, nullptr },
+        { "reverse_mix", "reverse_div", "reverse_fb", nullptr, nullptr, nullptr, nullptr }
+    };
+    DrawStroke stroke;
+    stroke.startSeconds = startSec;
+    stroke.endSeconds = endSec;
+    stroke.bpm = takeBpm.load (std::memory_order_relaxed);
+    stroke.effectIndex = effectIndex;
+    for (const char* id : ids[effectIndex])
+    {
+        if (id == nullptr) continue;
+        if (auto* p = apvts.getRawParameterValue (id)) stroke.parameters.setProperty (id, p->load(), nullptr);
+    }
+    drawStrokes.push_back (std::move (stroke));
+    saveDrawStrokesToState();
+    return true;
+}
+
+void TonecraftAudioProcessor::clearDrawStrokes()
+{
+    if (renderStatus.load() == 1) return;
+    drawStrokes.clear();
+    saveDrawStrokesToState();
+}
+
+void TonecraftAudioProcessor::saveDrawStrokesToState()
+{
+    const auto old = apvts.state.getChildWithName ("DRAW_STROKES");
+    if (old.isValid()) apvts.state.removeChild (old, nullptr);
+    juce::ValueTree root ("DRAW_STROKES");
+    for (const auto& s : drawStrokes)
+    {
+        juce::ValueTree node ("STROKE");
+        node.setProperty ("start", s.startSeconds, nullptr);
+        node.setProperty ("end", s.endSeconds, nullptr);
+        node.setProperty ("bpm", s.bpm, nullptr);
+        node.setProperty ("effect", s.effectIndex, nullptr);
+        node.addChild (s.parameters.createCopy(), -1, nullptr);
+        root.addChild (node, -1, nullptr);
+    }
+    apvts.state.addChild (root, -1, nullptr);
+}
+
+void TonecraftAudioProcessor::restoreDrawStrokesFromState()
+{
+    drawStrokes.clear();
+    const auto root = apvts.state.getChildWithName ("DRAW_STROKES");
+    for (int i = 0; i < root.getNumChildren(); ++i)
+    {
+        const auto node = root.getChild (i);
+        if (node.getType() != juce::Identifier ("STROKE")) continue;
+        DrawStroke s;
+        s.startSeconds = (double) node.getProperty ("start", 0.0);
+        s.endSeconds = (double) node.getProperty ("end", 0.0);
+        s.bpm = (double) node.getProperty ("bpm", 120.0);
+        s.effectIndex = (int) node.getProperty ("effect", 0);
+        s.parameters = node.getChildWithName ("PARAMETERS");
+        if (s.endSeconds > s.startSeconds && s.effectIndex >= 0 && s.effectIndex <= 6)
+            drawStrokes.push_back (std::move (s));
+    }
+}
+
+bool TonecraftAudioProcessor::startRender (const juce::File& destination)
+{
+    stopCapture();
+    if (renderStatus.load (std::memory_order_acquire) == 1 || getTakeSamples() <= 0) return false;
+    if (renderThread.joinable()) renderThread.join();
+    renderStatus.store (1, std::memory_order_release);
+    renderError.clear();
+    renderThread = std::thread ([this, destination]
+    {
+        const int n = takeSamples.load (std::memory_order_acquire);
+        const int channels = std::min (2, std::max (1, takeChannels.load (std::memory_order_relaxed)));
+        juce::AudioBuffer<float> source (channels, n);
+        for (int c = 0; c < channels; ++c) source.copyFrom (c, 0, takeBuffer, c, 0, n);
+        juce::String error;
+        const bool ok = tc::renderDrawTake (source, takeSampleRate, takeStartSeconds.load(), drawStrokes, destination, error);
+        if (ok) renderedFile = destination;
+        else renderError = error;
+        renderStatus.store (ok ? 2 : 3, std::memory_order_release);
+    });
+    return true;
+}
+
 void TonecraftAudioProcessor::setRegion (double s, double e, bool persistState)
 {
     filePlayer.setRegion (s, e);
@@ -273,6 +453,7 @@ void TonecraftAudioProcessor::restoreExtrasFromState()
 {
     tlStart.store ((double) apvts.state.getProperty ("tlStart", 0.0));
     tlEnd.store ((double) apvts.state.getProperty ("tlEnd", 0.0));
+    restoreDrawStrokesFromState();
 
     const juce::String path = apvts.state.getProperty ("filePath").toString();
     if (path.isEmpty()) { filePlayer.clear(); return; }

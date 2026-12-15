@@ -67,8 +67,17 @@ TonecraftAudioProcessorEditor::TonecraftAudioProcessorEditor (TonecraftAudioProc
     }
 
     addAndMakeVisible (waveView);
-    for (auto* b : { &srcPlaylist, &srcFile, &presetButton, &allOnButton, &allOffButton, &resetButton, &clearCaptureButton, &loadButton, &clearButton })
+    for (auto* b : { &srcPlaylist, &srcFile, &presetButton, &allOnButton, &allOffButton, &resetButton, &clearCaptureButton,
+                     &loadButton, &clearButton, &captureButton, &renderButton, &dragClipButton })
         addAndMakeVisible (*b);
+    drawEffectSelector.addItemList ({ "CLEAN", "STUTTER", "TAPE", "THROW", "DOUBLER", "DEMON", "REVERSE" }, 1);
+    drawEffectSelector.setSelectedId (1, juce::dontSendNotification);
+    drawEffectSelector.setTooltip ("Escolhe o efeito do próximo traço desenhado na waveform.");
+    addAndMakeVisible (drawEffectSelector);
+    drawEffectSelector.onChange = [this] { waveView.setDrawEffectIndex (drawEffectSelector.getSelectedId() - 1); };
+    drawStatusLabel.setColour (juce::Label::textColourId, kDim);
+    drawStatusLabel.setText ("Arma a captura e reproduz o áudio no host.", juce::dontSendNotification);
+    addAndMakeVisible (drawStatusLabel);
     fileLabel.setColour (juce::Label::textColourId, kDim);
     addAndMakeVisible (fileLabel);
 
@@ -88,8 +97,31 @@ TonecraftAudioProcessorEditor::TonecraftAudioProcessorEditor (TonecraftAudioProc
     allOffButton.onClick = [this] { setAllOn (false); };
     presetButton.onClick = [this] { showPresetMenu(); };
     resetButton.onClick  = [this] { waveView.resetRegion(); };
-    clearCaptureButton.onClick = [this] { proc.capture.clear(); waveView.resetView(); };
+    clearCaptureButton.setButtonText ("Limpar take");
+    clearCaptureButton.onClick = [this] { proc.clearTake(); waveView.resetView(); };
     clearButton.onClick  = [this] { proc.clearFile(); waveView.resetView(); updateFileLabel(); };
+
+    captureButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff7a2b2b));
+    captureButton.onClick = [this]
+    {
+        if (proc.isCapturing()) proc.stopCapture();
+        else if (proc.startCapture()) waveView.setSource (WaveformView::Source::playlist);
+        else drawStatusLabel.setText ("Não foi possível iniciar a captura.", juce::dontSendNotification);
+        waveView.repaint();
+    };
+    renderButton.onClick = [this]
+    {
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("TONECRAFT FX Renders");
+        if (! dir.createDirectory()) { drawStatusLabel.setText ("Não foi possível criar a pasta temporária.", juce::dontSendNotification); return; }
+        const auto output = dir.getNonexistentChildFile ("TONECRAFT FX take", ".wav", false);
+        if (! proc.startRender (output)) drawStatusLabel.setText ("Grava um take antes de renderizar.", juce::dontSendNotification);
+    };
+    dragClipButton.onClick = [this]
+    {
+        const auto file = proc.getRenderedFile();
+        if (proc.getRenderStatus() == 2 && file.existsAsFile())
+            performExternalDragDropOfFiles (juce::StringArray { file.getFullPathName() }, false, this);
+    };
 
     loadButton.onClick = [this]
     {
@@ -113,7 +145,7 @@ TonecraftAudioProcessorEditor::TonecraftAudioProcessorEditor (TonecraftAudioProc
     presetName = proc.apvts.state.getProperty ("presetName", "").toString();
     updatePresetButton();
     updateFileLabel();
-    setSize (1180, 780);
+    setSize (1180, 800);
     startTimerHz (30);
 }
 
@@ -216,6 +248,34 @@ void TonecraftAudioProcessorEditor::timerCallback()
     waveView.repaint();
     repaint (meterArea);
     for (auto& m : modules) repaint (m.area);   // actualiza o estado ON/OFF visível
+
+    if (proc.isCapturing())
+    {
+        captureButton.setButtonText ("Parar captura");
+        drawStatusLabel.setText (proc.getTakeSamples() >= proc.getTakeCapacity()
+            ? "Limite de captura atingido (180 s)." : "A capturar — reproduz o áudio no host.", juce::dontSendNotification);
+    }
+    else
+    {
+        captureButton.setButtonText ("Capturar take");
+        const double seconds = proc.getTakeSamples() / std::max (1.0, proc.getTakeSampleRate());
+        if (proc.getRenderStatus() == 1)
+            drawStatusLabel.setText ("A renderizar em background…", juce::dontSendNotification);
+        else if (proc.getRenderStatus() == 2)
+            drawStatusLabel.setText ("WAV pronto — arrasta o clip para a playlist.", juce::dontSendNotification);
+        else if (proc.getRenderStatus() == 3)
+            drawStatusLabel.setText ("Erro ao renderizar: " + proc.getRenderError(), juce::dontSendNotification);
+        else if (proc.getTakeSamples() >= proc.getTakeCapacity())
+            drawStatusLabel.setText ("Limite de captura atingido (180 s).", juce::dontSendNotification);
+        else if (proc.getTakeSamples() > 0)
+            drawStatusLabel.setText ("Take: " + juce::String (seconds, 1) + " s | traços: "
+                                     + juce::String ((int) proc.getDrawStrokes().size()), juce::dontSendNotification);
+        else
+            drawStatusLabel.setText ("Arma a captura e reproduz o áudio no host.", juce::dontSendNotification);
+    }
+    renderButton.setEnabled (proc.getTakeSamples() > 0 && proc.getRenderStatus() != 1);
+    dragClipButton.setEnabled (proc.getRenderStatus() == 2);
+    clearCaptureButton.setEnabled (proc.getRenderStatus() != 1);
 }
 
 std::unique_ptr<TonecraftAudioProcessorEditor::Control>
@@ -287,12 +347,12 @@ void TonecraftAudioProcessorEditor::paint (juce::Graphics& g)
     g.drawText ("TONECRAFT FX", 18, 10, 300, 32, juce::Justification::centredLeft);
     g.setColour (kDim);
     g.setFont (juce::Font (juce::FontOptions (12.0f)));
-    g.drawText ("Cadeia: CLEAN > DOUBLER > TAPE > DEMON > STUTTER > REVERSE > THROW  (todos podem estar ligados ao mesmo tempo)", 300, 10, 860, 32,
+    g.drawText ("Captura seca > desenha os efeitos por intervalo > renderiza um WAV para a playlist", 300, 10, 860, 32,
                 juce::Justification::centredLeft);
 
     for (auto& m : modules)
     {
-        const bool on = m.onValue != nullptr && m.onValue->load() > 0.5f;
+        const bool on = m.prefix == drawEffectSelector.getText().toLowerCase();
         g.setColour (on ? kPanel : juce::Colour (0xff131419));
         g.fillRoundedRectangle (m.area.toFloat(), 8.0f);
         g.setColour (m.accent.withAlpha (on ? 1.0f : 0.25f));
@@ -325,13 +385,13 @@ void TonecraftAudioProcessorEditor::resized()
     auto bottom = r.removeFromBottom (76).reduced (16, 6);
 
     // --- bloco da forma de onda ---
-    auto wave = r.removeFromTop (250).reduced (10, 4);
+    auto wave = r.removeFromTop (292).reduced (10, 4);
     auto row1 = wave.removeFromTop (30);
     srcPlaylist.setBounds (row1.removeFromLeft (90));
     srcFile.setBounds (row1.removeFromLeft (90));       row1.removeFromLeft (10);
     presetButton.setBounds (row1.removeFromLeft (260)); row1.removeFromLeft (10);
-    allOnButton.setBounds (row1.removeFromLeft (70));   row1.removeFromLeft (6);
-    allOffButton.setBounds (row1.removeFromLeft (70));  row1.removeFromLeft (10);
+    allOnButton.setBounds (row1.removeFromLeft (70)); row1.removeFromLeft (6);
+    allOffButton.setBounds (row1.removeFromLeft (70)); row1.removeFromLeft (10);
     for (auto& c : fileControls)
         if (c->id == "region_only") c->comp->setBounds (row1.removeFromLeft (170));
     resetButton.setBounds (row1.removeFromLeft (110));  row1.removeFromLeft (6);
@@ -352,7 +412,14 @@ void TonecraftAudioProcessorEditor::resized()
             c->comp->setBounds (row2.removeFromLeft (200));
         }
     }
-    waveView.setBounds (wave.withTrimmedTop (4));
+    wave.removeFromTop (4);
+    auto row3 = wave.removeFromTop (30);
+    captureButton.setBounds (row3.removeFromLeft (120)); row3.removeFromLeft (6);
+    drawEffectSelector.setBounds (row3.removeFromLeft (120)); row3.removeFromLeft (6);
+    renderButton.setBounds (row3.removeFromLeft (130)); row3.removeFromLeft (6);
+    dragClipButton.setBounds (row3.removeFromLeft (160)); row3.removeFromLeft (10);
+    drawStatusLabel.setBounds (row3);
+    waveView.setBounds (wave);
 
     // --- módulos ---
     auto strip = r.reduced (10, 4);

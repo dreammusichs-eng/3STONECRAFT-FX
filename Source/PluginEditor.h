@@ -7,7 +7,9 @@
 
 // Editor: sete módulos gerados a partir dos parâmetros reais do plugin, presets, vista da
 // playlist/ficheiro, master, BPM e medidores. Tudo ligado ao APVTS (automação no FL Studio).
-class TonecraftAudioProcessorEditor : public juce::AudioProcessorEditor, private juce::Timer
+class TonecraftAudioProcessorEditor : public juce::AudioProcessorEditor,
+                                      public juce::DragAndDropContainer,
+                                      private juce::Timer
 {
 public:
     explicit TonecraftAudioProcessorEditor (TonecraftAudioProcessor&);
@@ -56,7 +58,10 @@ private:
     juce::TextButton presetButton { "Presets" }, allOnButton { "ALL ON" }, allOffButton { "ALL OFF" };
     juce::TextButton resetButton { "Repor região" }, clearCaptureButton { "Limpar captura" };
     juce::TextButton loadButton { "Carregar..." }, clearButton { "Limpar" };
+    juce::TextButton captureButton { "Capturar take" }, renderButton { "Renderizar WAV" }, dragClipButton { "Arrastar clip para DAW" };
+    juce::ComboBox drawEffectSelector;
     juce::Label fileLabel;
+    juce::Label drawStatusLabel;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String presetName;
     juce::Rectangle<int> meterArea;

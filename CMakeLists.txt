@@ -28,6 +28,7 @@ juce_add_plugin(TonecraftFX
 target_sources(TonecraftFX PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
+    Source/OfflineRenderer.cpp
     Source/Parameters.cpp
     Source/FilePlayer.cpp
     Source/Presets.cpp
