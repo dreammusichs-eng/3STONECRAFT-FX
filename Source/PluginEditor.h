@@ -5,9 +5,8 @@
 #include "PluginProcessor.h"
 #include "WaveformView.h"
 
-// Editor da Fase 1: sete módulos gerados a partir dos parâmetros reais do plugin
-// (ON/OFF, Mix e controlos próprios), master, BPM e medidores. Todos os controlos
-// estão ligados ao APVTS, por isso a automação no FL Studio funciona.
+// Editor: sete módulos gerados a partir dos parâmetros reais do plugin, presets, vista da
+// playlist/ficheiro, master, BPM e medidores. Tudo ligado ao APVTS (automação no FL Studio).
 class TonecraftAudioProcessorEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
@@ -23,6 +22,7 @@ private:
     struct Control
     {
         Kind kind = Kind::slider;
+        juce::String id;
         std::unique_ptr<juce::Component> comp;
         std::unique_ptr<juce::Label> label;
         std::shared_ptr<void> attachment;   // declarado por último: destruído primeiro
@@ -33,6 +33,7 @@ private:
         juce::String prefix, title;
         juce::Colour accent;
         Control* onCtl = nullptr;
+        std::atomic<float>* onValue = nullptr;
         std::vector<std::unique_ptr<Control>> controls;
         juce::Rectangle<int> area;
     };
@@ -40,15 +41,24 @@ private:
     std::unique_ptr<Control> makeControl (juce::RangedAudioParameter&, juce::Colour accent, bool linear);
     void timerCallback() override;
     void updateFileLabel();
+    void updatePresetButton();
+    void showPresetMenu();
+    void showSaveDialog();
+    void setAllOn (bool on);
 
     TonecraftAudioProcessor& proc;
     juce::LookAndFeel_V4 laf;
     std::vector<Module> modules;
     std::vector<std::unique_ptr<Control>> masterControls, fileControls;
     WaveformView waveView { proc };
-    juce::TextButton loadButton { "Carregar..." }, clearButton { "Limpar" }, resetButton { "Repor região" };
+
+    juce::TextButton srcPlaylist { "Playlist" }, srcFile { "Ficheiro" };
+    juce::TextButton presetButton { "Presets" }, allOnButton { "ALL ON" }, allOffButton { "ALL OFF" };
+    juce::TextButton resetButton { "Repor região" }, clearCaptureButton { "Limpar captura" };
+    juce::TextButton loadButton { "Carregar..." }, clearButton { "Limpar" };
     juce::Label fileLabel;
     std::unique_ptr<juce::FileChooser> chooser;
+    juce::String presetName;
     juce::Rectangle<int> meterArea;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TonecraftAudioProcessorEditor)

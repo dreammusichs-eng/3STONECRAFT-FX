@@ -36,6 +36,7 @@ TonecraftAudioProcessor::TonecraftAudioProcessor()
     P.dmMode = raw ("demon_mode"); P.dmDrive = raw ("demon_drive"); P.dmTone = raw ("demon_tone");
     P.dmLevel = raw ("demon_level");
     P.rvDiv = raw ("reverse_div"); P.rvFb = raw ("reverse_fb");
+    P.regionOnly = raw ("region_only");
     P.flPlay = raw ("file_play"); P.flLoop = raw ("file_loop"); P.flSync = raw ("file_sync"); P.flGain = raw ("file_gain");
     P.masterGain = raw ("master_gain"); P.masterBpm = raw ("master_bpm");
 }
@@ -53,7 +54,9 @@ void TonecraftAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
     const int maxBlock = std::max (1, samplesPerBlock);
 
     for (auto& s : slots) s.fx->prepare (sampleRate, maxBlock, 2);
-    wetBuffer.setSize (2, maxBlock, false, true, false);   // única alocação de buffer de áudio
+    wetBuffer.setSize (2, maxBlock, false, true, false);   // alocações de buffers só aqui
+    gateBuffer.setSize (2, maxBlock, false, true, false);
+    gateValue = 1.0f;
 
     for (auto& s : slots)
     {
@@ -101,17 +104,21 @@ void TonecraftAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     const float decay = std::exp (-(float) numSamples / (0.25f * (float) std::max (1.0, currentSampleRate)));
     auto peakOf = [&]() { float m = 0.0f; for (int c = 0; c < numCh; ++c) m = std::max (m, buffer.getMagnitude (c, 0, numSamples)); return m; };
 
-    // Transporte do host (BPM + posição). Sem host (Standalone) usa o parâmetro BPM.
-    double bpm = P.masterBpm->load(), ppq = 0.0;
-    bool playing = false;
+    // Transporte do host: BPM, posição (ppq) e tempo (segundos) da linha do tempo.
+    double bpm = P.masterBpm->load(), ppq = 0.0, timeSec = 0.0;
+    bool playing = false, timeOK = false;
     if (auto* ph = getPlayHead())
         if (auto pos = ph->getPosition())
         {
             if (auto b = pos->getBpm()) bpm = *b;
-            if (auto p = pos->getPpqPosition()) ppq = *p;
+            if (auto pp = pos->getPpqPosition()) ppq = *pp;
             playing = pos->getIsPlaying();
+            if (auto t = pos->getTimeInSeconds()) { timeSec = *t; timeOK = true; }
+            else if (auto pp = pos->getPpqPosition()) { timeSec = *pp * 60.0 / std::max (20.0, bpm); timeOK = true; }
         }
     const bool started = playing && ! wasPlaying;
+    hostTimeSec.store (timeSec);
+    hostTimeValid.store (timeOK);
 
     // Ficheiro importado: somado à entrada antes da cadeia de efeitos.
     const bool followHost = P.flSync->load() > 0.5f;
@@ -120,11 +127,18 @@ void TonecraftAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
 
     inPeak.store (std::max (peakOf(), inPeak.load() * decay));
 
+    // Captura do áudio que passa pelo canal, na linha do tempo da playlist.
+    if (playing && timeOK)
+        capture.write (buffer.getArrayOfReadPointers(), numCh, numSamples, timeSec, currentSampleRate);
+
     updateEffectParams (bpm);
     if (started) for (auto& s : slots) s.fx->onTransportStart (ppq);
     wasPlaying = playing;
 
     masterSm.setTargetValue (tc::dbToGain (P.masterGain->load()));
+
+    // Efeitos só dentro da região da playlist (se activo e houver região e transporte a tocar).
+    const bool regionOn = P.regionOnly->load() > 0.5f && playing && timeOK && tlEnd.load() > tlStart.load() + 0.01;
 
     // Se o host enviar blocos maiores do que o declarado, processa em fatias (sem alocar).
     const int maxChunk = std::max (1, wetBuffer.getNumSamples());
@@ -132,18 +146,27 @@ void TonecraftAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     {
         const int len = std::min (maxChunk, numSamples - start);
         juce::AudioBuffer<float> sub (buffer.getArrayOfWritePointers(), numCh, start, len);
-        processChunk (sub);
+        processChunk (sub, timeSec + (double) start / std::max (1.0, currentSampleRate), regionOn);
     }
 
     outPeak.store (std::max (peakOf(), outPeak.load() * decay));
 }
 
-void TonecraftAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer)
+void TonecraftAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer, double chunkStartSec, bool regionOn)
 {
     const int numCh = std::min (buffer.getNumChannels(), 2), n = buffer.getNumSamples();
     float* dry[2] = { nullptr, nullptr };
     float* wet[2] = { nullptr, nullptr };
-    for (int c = 0; c < numCh; ++c) { dry[c] = buffer.getWritePointer (c); wet[c] = wetBuffer.getWritePointer (c); }
+    float* gd[2]  = { nullptr, nullptr };
+    for (int c = 0; c < numCh; ++c)
+    {
+        dry[c] = buffer.getWritePointer (c);
+        wet[c] = wetBuffer.getWritePointer (c);
+        gd[c]  = gateBuffer.getWritePointer (c);
+    }
+
+    const bool needGate = regionOn || gateValue < 0.9999f;
+    if (needGate) for (int c = 0; c < numCh; ++c) juce::FloatVectorOperations::copy (gd[c], dry[c], n);
 
     for (auto& s : slots)
     {
@@ -169,6 +192,19 @@ void TonecraftAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer)
         }
     }
 
+    if (needGate)   // fora da região: sinal original; dentro: cadeia completa (fade de 10 ms)
+    {
+        const double rs = tlStart.load(), re = tlEnd.load(), dt = 1.0 / std::max (1.0, currentSampleRate);
+        const float coef = 1.0f - std::exp (-1.0f / (0.01f * (float) currentSampleRate));
+        for (int i = 0; i < n; ++i)
+        {
+            const double t = chunkStartSec + (double) i * dt;
+            const float target = regionOn ? ((t >= rs && t < re) ? 1.0f : 0.0f) : 1.0f;
+            gateValue += coef * (target - gateValue);
+            for (int c = 0; c < numCh; ++c) dry[c][i] = gd[c][i] + gateValue * (dry[c][i] - gd[c][i]);
+        }
+    }
+
     for (int i = 0; i < n; ++i)
     {
         const float g = masterSm.getNextValue();
@@ -189,7 +225,7 @@ void TonecraftAudioProcessor::setStateInformation (const void* data, int size)
         if (xml->hasTagName (apvts.state.getType()))
         {
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
-            restoreFileFromState();
+            restoreExtrasFromState();
         }
 }
 
@@ -218,8 +254,20 @@ void TonecraftAudioProcessor::setRegion (double s, double e)
     apvts.state.setProperty ("regionEnd", filePlayer.getRegionEnd(), nullptr);
 }
 
-void TonecraftAudioProcessor::restoreFileFromState()
+void TonecraftAudioProcessor::setTimelineRegion (double s, double e)
 {
+    if (e < s) std::swap (s, e);
+    tlStart.store (std::max (0.0, s));
+    tlEnd.store (std::max (0.0, e));
+    apvts.state.setProperty ("tlStart", tlStart.load(), nullptr);
+    apvts.state.setProperty ("tlEnd", tlEnd.load(), nullptr);
+}
+
+void TonecraftAudioProcessor::restoreExtrasFromState()
+{
+    tlStart.store ((double) apvts.state.getProperty ("tlStart", 0.0));
+    tlEnd.store ((double) apvts.state.getProperty ("tlEnd", 0.0));
+
     const juce::String path = apvts.state.getProperty ("filePath").toString();
     if (path.isEmpty()) { filePlayer.clear(); return; }
 

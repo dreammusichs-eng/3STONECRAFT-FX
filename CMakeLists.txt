@@ -30,6 +30,7 @@ target_sources(TonecraftFX PRIVATE
     Source/PluginEditor.cpp
     Source/Parameters.cpp
     Source/FilePlayer.cpp
+    Source/Presets.cpp
     Source/WaveformView.cpp)
 
 target_compile_definitions(TonecraftFX PUBLIC

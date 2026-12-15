@@ -2,10 +2,10 @@
 
 namespace
 {
-    const juce::Colour kBg      { 0xff0f1014 };
-    const juce::Colour kPanel   { 0xff1a1c23 };
-    const juce::Colour kText    { 0xffe6e8ee };
-    const juce::Colour kDim     { 0xff8a8f9c };
+    const juce::Colour kBg    { 0xff0f1014 };
+    const juce::Colour kPanel { 0xff1a1c23 };
+    const juce::Colour kText  { 0xffe6e8ee };
+    const juce::Colour kDim   { 0xff8a8f9c };
 }
 
 TonecraftAudioProcessorEditor::TonecraftAudioProcessorEditor (TonecraftAudioProcessor& p)
@@ -29,6 +29,7 @@ TonecraftAudioProcessorEditor::TonecraftAudioProcessorEditor (TonecraftAudioProc
     {
         Module m;
         m.prefix = d.prefix; m.title = d.title; m.accent = juce::Colour (d.colour);
+        m.onValue = proc.apvts.getRawParameterValue (m.prefix + "_on");
         modules.push_back (std::move (m));
     }
 
@@ -40,13 +41,12 @@ TonecraftAudioProcessorEditor::TonecraftAudioProcessorEditor (TonecraftAudioProc
         const auto prefix = rp->paramID.upToFirstOccurrenceOf ("_", false, false);
         if (prefix == "master")
         {
-            auto c = makeControl (*rp, juce::Colour (0xffe6e8ee), true);
+            auto c = makeControl (*rp, kText, true);
             addAndMakeVisible (*c->comp); addAndMakeVisible (*c->label);
             masterControls.push_back (std::move (c));
             continue;
         }
-
-        if (prefix == "file")
+        if (prefix == "file" || prefix == "region")
         {
             auto c = makeControl (*rp, juce::Colour (0xffffb74d), true);
             addAndMakeVisible (*c->comp);
@@ -61,17 +61,35 @@ TonecraftAudioProcessorEditor::TonecraftAudioProcessorEditor (TonecraftAudioProc
                 auto c = makeControl (*rp, m.accent, false);
                 addAndMakeVisible (*c->comp);
                 if (c->label != nullptr) addAndMakeVisible (*c->label);
-                if (rp->paramID.endsWith ("_on")) { m.onCtl = c.get(); }
+                if (rp->paramID.endsWith ("_on")) m.onCtl = c.get();
                 m.controls.push_back (std::move (c));
             }
     }
 
     addAndMakeVisible (waveView);
-    addAndMakeVisible (loadButton);
-    addAndMakeVisible (clearButton);
-    addAndMakeVisible (resetButton);
+    for (auto* b : { &srcPlaylist, &srcFile, &presetButton, &allOnButton, &allOffButton, &resetButton, &clearCaptureButton, &loadButton, &clearButton })
+        addAndMakeVisible (*b);
     fileLabel.setColour (juce::Label::textColourId, kDim);
     addAndMakeVisible (fileLabel);
+
+    srcPlaylist.setClickingTogglesState (true); srcFile.setClickingTogglesState (true);
+    srcPlaylist.setRadioGroupId (101); srcFile.setRadioGroupId (101);
+    srcPlaylist.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff81c784));
+    srcFile.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff4fc3f7));
+    srcPlaylist.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+    srcFile.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+    srcPlaylist.setToggleState (true, juce::dontSendNotification);
+    srcPlaylist.onClick = [this] { if (srcPlaylist.getToggleState()) waveView.setSource (WaveformView::Source::playlist); };
+    srcFile.onClick     = [this] { if (srcFile.getToggleState())     waveView.setSource (WaveformView::Source::file); };
+
+    allOnButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2e7d32));
+    allOffButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff7a2b2b));
+    allOnButton.onClick  = [this] { setAllOn (true); };
+    allOffButton.onClick = [this] { setAllOn (false); };
+    presetButton.onClick = [this] { showPresetMenu(); };
+    resetButton.onClick  = [this] { waveView.resetRegion(); };
+    clearCaptureButton.onClick = [this] { proc.capture.clear(); waveView.resetView(); };
+    clearButton.onClick  = [this] { proc.clearFile(); waveView.resetView(); updateFileLabel(); };
 
     loadButton.onClick = [this]
     {
@@ -82,33 +100,21 @@ TonecraftAudioProcessorEditor::TonecraftAudioProcessorEditor (TonecraftAudioProc
                                   const auto f = fc.getResult();
                                   if (! f.existsAsFile()) return;
                                   const auto err = proc.loadFile (f);
-                                  waveView.resetView();
                                   if (err.isNotEmpty()) fileLabel.setText (err, juce::dontSendNotification);
-                                  else updateFileLabel();
+                                  else
+                                  {
+                                      updateFileLabel();
+                                      srcFile.setToggleState (true, juce::sendNotificationSync);   // mostra o ficheiro
+                                  }
                                   waveView.repaint();
                               });
     };
-    clearButton.onClick = [this] { proc.clearFile(); waveView.resetView(); updateFileLabel(); };
-    resetButton.onClick = [this] { proc.setRegion (0.0, 1.0); waveView.resetView(); };
 
+    presetName = proc.apvts.state.getProperty ("presetName", "").toString();
+    updatePresetButton();
     updateFileLabel();
-    setSize (1180, 730);
+    setSize (1180, 780);
     startTimerHz (30);
-}
-
-void TonecraftAudioProcessorEditor::updateFileLabel()
-{
-    if (auto* clip = proc.filePlayer.getClip())
-        fileLabel.setText (clip->name, juce::dontSendNotification);
-    else
-        fileLabel.setText ("Sem ficheiro", juce::dontSendNotification);
-}
-
-void TonecraftAudioProcessorEditor::timerCallback()
-{
-    proc.filePlayer.collectGarbage();
-    waveView.repaint();
-    repaint (meterArea);
 }
 
 TonecraftAudioProcessorEditor::~TonecraftAudioProcessorEditor()
@@ -117,15 +123,125 @@ TonecraftAudioProcessorEditor::~TonecraftAudioProcessorEditor()
     setLookAndFeel (nullptr);
 }
 
+void TonecraftAudioProcessorEditor::updateFileLabel()
+{
+    if (auto* clip = proc.filePlayer.getClip()) fileLabel.setText (clip->name, juce::dontSendNotification);
+    else fileLabel.setText ("Sem ficheiro", juce::dontSendNotification);
+}
+
+void TonecraftAudioProcessorEditor::updatePresetButton()
+{
+    presetButton.setButtonText ("Preset: " + (presetName.isEmpty() ? juce::String ("(nenhum)") : presetName) + "  v");
+}
+
+void TonecraftAudioProcessorEditor::setAllOn (bool on)
+{
+    for (auto& m : modules)
+        if (auto* p = proc.apvts.getParameter (m.prefix + "_on"))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (on ? 1.0f : 0.0f);
+            p->endChangeGesture();
+        }
+}
+
+void TonecraftAudioProcessorEditor::showPresetMenu()
+{
+    juce::PopupMenu menu;
+    const auto& list = tc::PresetManager::factory();
+
+    std::vector<std::pair<juce::String, juce::PopupMenu>> groups;
+    for (int i = 0; i < (int) list.size(); ++i)
+    {
+        auto it = std::find_if (groups.begin(), groups.end(), [&] (auto& g) { return g.first == list[(size_t) i].group; });
+        if (it == groups.end()) { groups.push_back ({ list[(size_t) i].group, juce::PopupMenu() }); it = groups.end() - 1; }
+        it->second.addItem (1000 + i, list[(size_t) i].name);
+    }
+    menu.addSectionHeader ("Fábrica");
+    for (auto& g : groups) menu.addSubMenu (g.first, g.second);
+
+    const auto names = proc.presets.listUser();
+    juce::PopupMenu user, del;
+    for (int i = 0; i < names.size(); ++i) { user.addItem (2000 + i, names[i]); del.addItem (3000 + i, names[i]); }
+    if (names.isEmpty()) user.addItem (0, "(vazio)", false);
+
+    menu.addSeparator();
+    menu.addSubMenu ("Os meus presets", user);
+    menu.addItem (1, "Guardar preset actual...");
+    menu.addSubMenu ("Apagar preset", del, ! names.isEmpty());
+
+    juce::Component::SafePointer<TonecraftAudioProcessorEditor> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (presetButton),
+                        [safe, names, list] (int r)
+                        {
+                            if (safe == nullptr || r == 0) return;
+                            auto& pm = safe->proc.presets;
+                            auto setName = [safe] (const juce::String& n)
+                            {
+                                safe->presetName = n;
+                                safe->proc.apvts.state.setProperty ("presetName", n, nullptr);
+                                safe->updatePresetButton();
+                            };
+                            if (r == 1) safe->showSaveDialog();
+                            else if (r >= 1000 && r < 2000) { pm.applyFactory (r - 1000); setName (list[(size_t) (r - 1000)].group + " - " + list[(size_t) (r - 1000)].name); }
+                            else if (r >= 2000 && r < 3000) { if (pm.loadUser (names[r - 2000])) setName (names[r - 2000]); }
+                            else if (r >= 3000) { pm.deleteUser (names[r - 3000]); }
+                        });
+}
+
+void TonecraftAudioProcessorEditor::showSaveDialog()
+{
+    auto* w = new juce::AlertWindow ("Guardar preset", "Nome do preset:", juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("name", presetName, juce::String());
+    w->addButton ("Guardar", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<TonecraftAudioProcessorEditor> safe (this);
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w] (int result)
+    {
+        if (result != 1 || safe == nullptr) return;
+        const auto name = w->getTextEditorContents ("name").trim();
+        if (safe->proc.presets.saveUser (name))
+        {
+            safe->presetName = name;
+            safe->proc.apvts.state.setProperty ("presetName", name, nullptr);
+            safe->updatePresetButton();
+        }
+    }), true);
+}
+
+void TonecraftAudioProcessorEditor::timerCallback()
+{
+    proc.filePlayer.collectGarbage();
+    waveView.repaint();
+    repaint (meterArea);
+    for (auto& m : modules) repaint (m.area);   // actualiza o estado ON/OFF visível
+}
+
 std::unique_ptr<TonecraftAudioProcessorEditor::Control>
 TonecraftAudioProcessorEditor::makeControl (juce::RangedAudioParameter& p, juce::Colour accent, bool linear)
 {
     auto c = std::make_unique<Control>();
-    const juce::String name = p.getName (40).fromFirstOccurrenceOf (" ", false, false);
+    c->id = p.paramID;
+    juce::String name = p.getName (40).fromFirstOccurrenceOf (" ", false, false);
+    if (p.paramID == "region_only") name = "Efeitos só na região";
 
     if (auto* b = dynamic_cast<juce::AudioParameterBool*> (&p))
     {
-        auto t = std::make_unique<juce::ToggleButton> (p.paramID.endsWith ("_on") ? juce::String ("ON") : name);
+        if (p.paramID.endsWith ("_on"))   // botão ON grande, com a cor do módulo quando activo
+        {
+            auto t = std::make_unique<juce::TextButton> ("ON");
+            t->setClickingTogglesState (true);
+            t->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2e3a));
+            t->setColour (juce::TextButton::buttonOnColourId, accent);
+            t->setColour (juce::TextButton::textColourOffId, kDim);
+            t->setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+            c->attachment = std::make_shared<juce::ButtonParameterAttachment> (*b, *t);
+            c->kind = Kind::toggle;
+            c->comp = std::move (t);
+            return c;
+        }
+        auto t = std::make_unique<juce::ToggleButton> (name);
         t->setColour (juce::ToggleButton::tickColourId, accent);
         t->setColour (juce::ToggleButton::textColourId, kText);
         c->attachment = std::make_shared<juce::ButtonParameterAttachment> (*b, *t);
@@ -171,20 +287,21 @@ void TonecraftAudioProcessorEditor::paint (juce::Graphics& g)
     g.drawText ("TONECRAFT FX", 18, 10, 300, 32, juce::Justification::centredLeft);
     g.setColour (kDim);
     g.setFont (juce::Font (juce::FontOptions (12.0f)));
-    g.drawText ("Fase 1+  |  CLEAN > DOUBLER > TAPE > DEMON > STUTTER > REVERSE > THROW", 300, 10, 700, 32,
+    g.drawText ("Cadeia: CLEAN > DOUBLER > TAPE > DEMON > STUTTER > REVERSE > THROW  (todos podem estar ligados ao mesmo tempo)", 300, 10, 860, 32,
                 juce::Justification::centredLeft);
 
     for (auto& m : modules)
     {
-        g.setColour (kPanel);
+        const bool on = m.onValue != nullptr && m.onValue->load() > 0.5f;
+        g.setColour (on ? kPanel : juce::Colour (0xff131419));
         g.fillRoundedRectangle (m.area.toFloat(), 8.0f);
-        g.setColour (m.accent);
-        g.fillRoundedRectangle (m.area.getX() + 0.0f, (float) m.area.getY(), (float) m.area.getWidth(), 3.0f, 1.5f);
+        g.setColour (m.accent.withAlpha (on ? 1.0f : 0.25f));
+        g.fillRoundedRectangle ((float) m.area.getX(), (float) m.area.getY(), (float) m.area.getWidth(), 3.0f, 1.5f);
+        g.setColour (on ? m.accent : kDim);
         g.setFont (juce::Font (juce::FontOptions (15.0f).withStyle ("Bold")));
         g.drawText (m.title, m.area.getX() + 10, m.area.getY() + 6, 90, 24, juce::Justification::centredLeft);
     }
 
-    // Medidores de entrada/saída
     auto toNorm = [] (float v) { return juce::jlimit (0.0f, 1.0f, juce::jmap (juce::Decibels::gainToDecibels (v, -60.0f), -60.0f, 0.0f, 0.0f, 1.0f)); };
     const float levels[2] = { toNorm (proc.inPeak.load()), toNorm (proc.outPeak.load()) };
     const char* names[2] = { "IN", "OUT" };
@@ -206,23 +323,38 @@ void TonecraftAudioProcessorEditor::resized()
     auto r = getLocalBounds();
     r.removeFromTop (52);
     auto bottom = r.removeFromBottom (76).reduced (16, 6);
-    auto wave = r.removeFromTop (210).reduced (10, 4);
-    auto tool = wave.removeFromTop (30);
-    loadButton.setBounds (tool.removeFromLeft (96)); tool.removeFromLeft (6);
-    clearButton.setBounds (tool.removeFromLeft (70)); tool.removeFromLeft (6);
-    resetButton.setBounds (tool.removeFromLeft (110)); tool.removeFromLeft (10);
-    fileLabel.setBounds (tool.removeFromLeft (240));
+
+    // --- bloco da forma de onda ---
+    auto wave = r.removeFromTop (250).reduced (10, 4);
+    auto row1 = wave.removeFromTop (30);
+    srcPlaylist.setBounds (row1.removeFromLeft (90));
+    srcFile.setBounds (row1.removeFromLeft (90));       row1.removeFromLeft (10);
+    presetButton.setBounds (row1.removeFromLeft (260)); row1.removeFromLeft (10);
+    allOnButton.setBounds (row1.removeFromLeft (70));   row1.removeFromLeft (6);
+    allOffButton.setBounds (row1.removeFromLeft (70));  row1.removeFromLeft (10);
+    for (auto& c : fileControls)
+        if (c->id == "region_only") c->comp->setBounds (row1.removeFromLeft (170));
+    resetButton.setBounds (row1.removeFromLeft (110));  row1.removeFromLeft (6);
+    clearCaptureButton.setBounds (row1.removeFromLeft (110));
+
+    wave.removeFromTop (4);
+    auto row2 = wave.removeFromTop (30);
+    loadButton.setBounds (row2.removeFromLeft (96));    row2.removeFromLeft (6);
+    clearButton.setBounds (row2.removeFromLeft (70));   row2.removeFromLeft (10);
+    fileLabel.setBounds (row2.removeFromLeft (200));
     for (auto& c : fileControls)
     {
-        if (c->kind == Kind::toggle) c->comp->setBounds (tool.removeFromLeft (110));
+        if (c->id == "region_only") continue;
+        if (c->kind == Kind::toggle) c->comp->setBounds (row2.removeFromLeft (110));
         else
         {
-            c->label->setBounds (tool.removeFromLeft (36));
-            c->comp->setBounds (tool.removeFromLeft (200));
+            c->label->setBounds (row2.removeFromLeft (36));
+            c->comp->setBounds (row2.removeFromLeft (200));
         }
     }
     waveView.setBounds (wave.withTrimmedTop (4));
 
+    // --- módulos ---
     auto strip = r.reduced (10, 4);
     const int colW = strip.getWidth() / (int) modules.size();
 
@@ -230,12 +362,12 @@ void TonecraftAudioProcessorEditor::resized()
     {
         m.area = strip.removeFromLeft (colW).reduced (4, 0);
         auto a = m.area.reduced (6, 0);
-        if (m.onCtl != nullptr) m.onCtl->comp->setBounds (a.getRight() - 56, a.getY() + 6, 56, 24);
+        if (m.onCtl != nullptr) m.onCtl->comp->setBounds (a.getRight() - 62, a.getY() + 6, 62, 26);
 
-        int y = a.getY() + 38, col = 0;
+        int y = a.getY() + 40, col = 0;
         const int cellW = a.getWidth() / 2;
 
-        for (auto& c : m.controls)   // knobs primeiro, em grelha de 2 colunas
+        for (auto& c : m.controls)
         {
             if (c.get() == m.onCtl || c->kind != Kind::slider) continue;
             const int x = a.getX() + col * cellW;
@@ -245,7 +377,7 @@ void TonecraftAudioProcessorEditor::resized()
         }
         if (col != 0) y += 86;
 
-        for (auto& c : m.controls)   // combos e toggles em linhas inteiras
+        for (auto& c : m.controls)
         {
             if (c.get() == m.onCtl || c->kind == Kind::slider) continue;
             if (c->kind == Kind::combo)

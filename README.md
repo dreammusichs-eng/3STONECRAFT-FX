@@ -2,7 +2,7 @@
 
 Plugin de efeitos de áudio (VST3 + Standalone) em **JUCE 8 / C++17** para Windows 10/11 e FL Studio, com sete efeitos independentes.
 
-> **Estado: Fase 1+.** Motor DSP dos sete efeitos, parâmetros VST3 (automação), importação de áudio com forma de onda e região, medidores, master e CI. Divisão/duplicação de regiões, cadeias por região, Undo/Redo e presets estão previstos (ver *Roadmap*). Nada na interface é decorativo: cada controlo está ligado a um parâmetro do motor.
+> **Estado: Fase 2.** Sete efeitos em cadeia, parâmetros VST3 (automação), presets (fábrica + utilizador), vista da playlist com região, importação de áudio, medidores, master e CI. Divisão/duplicação de regiões, cadeias por região e Undo/Redo estão previstos (ver *Roadmap*). Nada na interface é decorativo: cada controlo está ligado a um parâmetro do motor.
 
 ## Efeitos
 
@@ -17,6 +17,21 @@ Cadeia em série: **CLEAN → DOUBLER → TAPE → DEMON → STUTTER → REVERSE
 | DOUBLER | Width, Delay, Detune | Em mono engrossa, não alarga |
 | DEMON | Mode (Overdrive/Saturate/Clip/Fold), Drive, Tone, Level | |
 | REVERSE | Division, Feedback | Bloco máximo de 4 s |
+
+## Usar com a playlist do FL Studio
+
+Um plugin VST3 **não consegue ler os clips da playlist**: só recebe o áudio que passa pelo canal do Mixer onde está inserido. Por isso:
+
+1. Encaminha a pista/clip da playlist para um canal do Mixer e insere o TONECRAFT FX nesse canal.
+2. Todos os 7 efeitos funcionam **ao mesmo tempo, em série** (CLEAN → DOUBLER → TAPE → DEMON → STUTTER → REVERSE → THROW). Liga cada um com o botão **ON** (fica colorido), ou usa **ALL ON**.
+3. Em **Playlist**, o plugin desenha o áudio que passa enquanto o FL toca, na linha do tempo do arranjo. Arrasta para marcar uma região e liga **Efeitos só na região**: fora dela o áudio passa limpo (com fade de 10 ms); dentro, a cadeia completa.
+4. Para editar um áudio completo de uma vez, exporta-o e importa em **Ficheiro**.
+
+O STUTTER, REVERSE e THROW sincronizam com o BPM e o transporte do FL Studio.
+
+## Presets
+
+Botão **Preset** (menu): presets de fábrica para **todos os 7 efeitos ligados** (Trap Vocal, MAXIMO para ouvir cada efeito, Lo-fi Tape, Init) e presets por efeito (2 por efeito). **Guardar preset actual...** grava em `%APPDATA%\TONECRAFT FX\Presets\*.tcpreset`. Os presets não incluem master, ficheiro importado nem região.
 
 ## Áudio importado (WAV, AIFF, FLAC, OGG)
 
@@ -63,6 +78,8 @@ Source/
   DSP/            Common.h (Biquad, DelayLine), EffectBase.h e um .h por efeito
   Parameters.*    Layout APVTS (IDs estáveis, versionados)
   PluginProcessor.*  Cadeia, Dry/Wet com smoothing, master, transporte, medidores, estado
+  Presets.*       Presets de fábrica e do utilizador (via parâmetros)
+  TimelineCapture.h  Picos do áudio na linha do tempo do host (sem alocações no áudio)
   FilePlayer.*    Leitura e reprodução do ficheiro importado (sem locks na thread de áudio)
   WaveformView.*  Forma de onda, zoom/scroll e selecção de região
   PluginEditor.*  Interface escura gerada a partir dos parâmetros
@@ -76,14 +93,13 @@ Regras do motor: toda a memória é alocada em `prepareToPlay`; `processBlock` n
 - TAPE tem um atraso fixo de ~3 ms (wow/flutter); usar Mix perto de 100 %.
 - STUTTER/REVERSE alinham-se ao BPM no arranque do transporte; saltos/loops no host não ressincronizam a meio.
 - REVERSE limita o bloco a 4 s.
-- Região única sobre o ficheiro importado; sem presets, divisão/duplicação de regiões, cadeias por região nem Undo/Redo.
+- A captura da playlist só mostra o que já tocou (o VST3 não lê o arranjo à frente); a região de efeitos é única; sem divisão/duplicação de regiões, cadeias por região nem Undo/Redo.
 - Os controlos usam o estilo base do JUCE (dark); o design final vem numa fase posterior.
 
 ## Roadmap
 
-1. **Fase 2** – Sistema de presets (guardar/carregar, presets por efeito) e navegador.
-2. **Fase 3** – Várias regiões (dividir, duplicar, mover, eliminar), cadeias de efeitos por região, edição não destrutiva, Undo/Redo.
-3. **Fase 4** – Oversampling, interface final, optimização de CPU.
+1. **Fase 3** – Várias regiões (dividir, duplicar, mover, eliminar), cadeias de efeitos por região, edição não destrutiva, Undo/Redo.
+2. **Fase 4** – Oversampling, interface final, optimização de CPU.
 
 ## Licença
 

@@ -4,6 +4,8 @@
 #include <atomic>
 #include "DSP/Effects.h"
 #include "FilePlayer.h"
+#include "Presets.h"
+#include "TimelineCapture.h"
 
 class TonecraftAudioProcessor : public juce::AudioProcessor
 {
@@ -35,13 +37,24 @@ public:
     void setStateInformation (const void*, int) override;
 
     // --- ficheiro importado (thread da interface) ---
-    juce::String loadFile (const juce::File& file);   // devolve "" se correu bem, ou a mensagem de erro
+    juce::String loadFile (const juce::File& file);   // "" se correu bem, ou a mensagem de erro
     void clearFile();
     void setRegion (double startFrac, double endFrac);
 
+    // --- região na linha do tempo do host (segundos da playlist/arranjo) ---
+    void setTimelineRegion (double startSec, double endSec);
+    void clearTimelineRegion() { setTimelineRegion (0.0, 0.0); }
+    double getTimelineRegionStart() const noexcept { return tlStart.load(); }
+    double getTimelineRegionEnd() const noexcept { return tlEnd.load(); }
+
     tc::FilePlayer filePlayer;
+    tc::TimelineCapture capture;
     juce::AudioProcessorValueTreeState apvts;
-    std::atomic<float> inPeak { 0.0f }, outPeak { 0.0f };   // lidos pelo editor (medidores)
+    tc::PresetManager presets { apvts };
+
+    std::atomic<float> inPeak { 0.0f }, outPeak { 0.0f };   // medidores
+    std::atomic<double> hostTimeSec { 0.0 };                // posição do host (para o cursor)
+    std::atomic<bool> hostTimeValid { false };
 
 private:
     struct Slot
@@ -53,9 +66,9 @@ private:
         bool wasOn = false;
     };
 
-    void restoreFileFromState();
+    void restoreExtrasFromState();
     void updateEffectParams (double bpm);
-    void processChunk (juce::AudioBuffer<float>& buffer);
+    void processChunk (juce::AudioBuffer<float>& buffer, double chunkStartSec, bool regionOn);
 
     tc::CleanEffect clean;
     tc::StutterEffect stutter;
@@ -77,12 +90,14 @@ private:
         std::atomic<float> *dbWidth, *dbDelay, *dbDetune;
         std::atomic<float> *dmMode, *dmDrive, *dmTone, *dmLevel;
         std::atomic<float> *rvDiv, *rvFb;
-        std::atomic<float> *flPlay, *flLoop, *flSync, *flGain;
+        std::atomic<float> *flPlay, *flLoop, *flSync, *flGain, *regionOnly;
         std::atomic<float> *masterGain, *masterBpm;
     } P {};
 
-    juce::AudioBuffer<float> wetBuffer;
+    juce::AudioBuffer<float> wetBuffer, gateBuffer;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> masterSm;
+    std::atomic<double> tlStart { 0.0 }, tlEnd { 0.0 };
+    float gateValue = 1.0f;
     double currentSampleRate = 44100.0;
     bool wasPlaying = false;
 

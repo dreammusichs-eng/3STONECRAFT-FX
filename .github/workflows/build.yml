@@ -14,7 +14,7 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -30,7 +30,7 @@ jobs:
           Copy-Item "build/TonecraftFX_artefacts/Release/Standalone/TONECRAFT FX.exe" dist/
           Compress-Archive -Path dist/* -DestinationPath TONECRAFT-FX-win64.zip
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: TONECRAFT-FX-win64
           path: TONECRAFT-FX-win64.zip

@@ -99,6 +99,8 @@ Layout createParameterLayout()
     addBool  (l, "file_sync", "File Host Sync", false);
     addFloat (l, "file_gain", "File Gain", -24.0f, 12.0f, 0.0f, " dB");
 
+    addBool  (l, "region_only", "Region Only", false);
+
     addFloat (l, "master_gain", "Master Gain", -60.0f, 12.0f, 0.0f, " dB");
     addFloat (l, "master_bpm",  "Master BPM (sem host)", 20.0f, 300.0f, 120.0f, " bpm", 0);
 
