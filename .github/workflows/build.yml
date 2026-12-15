@@ -1,0 +1,56 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build (VST3 + Standalone)
+        run: cmake --build build --config Release --parallel
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -Recurse "build/TonecraftFX_artefacts/Release/VST3/TONECRAFT FX.vst3" dist/
+          Copy-Item "build/TonecraftFX_artefacts/Release/Standalone/TONECRAFT FX.exe" dist/
+          Compress-Archive -Path dist/* -DestinationPath TONECRAFT-FX-win64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TONECRAFT-FX-win64
+          path: TONECRAFT-FX-win64.zip
+
+      - name: Publish rolling Release "latest" (push to main)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: ncipollo/release-action@v1
+        with:
+          tag: latest
+          name: "TONECRAFT FX - build mais recente"
+          body: "Build automática do branch main (Windows x64: VST3 + Standalone)."
+          artifacts: TONECRAFT-FX-win64.zip
+          allowUpdates: true
+          replacesArtifacts: true
+          prerelease: true
+          commit: ${{ github.sha }}
+
+      - name: Publish GitHub Release (tags v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: TONECRAFT-FX-win64.zip
+          generate_release_notes: true

@@ -1,0 +1,15 @@
+build/
+cmake-build-*/
+out/
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.ncb
+*.VC.db
+*.vcxproj.filters
+CMakeUserPresets.json
+dist/
+*.zip
+.DS_Store
