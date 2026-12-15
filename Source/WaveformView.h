@@ -22,13 +22,14 @@ public:
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
 private:
     double total() const;                       // duração total da vista (s)
     bool getRegion (double& a, double& b) const; // em fracção do total
-    void setRegion (double a, double b);
+    void setRegion (double a, double b, bool persistState = true);
     double playheadFraction() const;
     double xToFrac (float x) const noexcept { return viewStart + (double) x / std::max (1, getWidth()) * viewLen; }
     float fracToX (double f) const noexcept { return (float) ((f - viewStart) / viewLen * getWidth()); }
@@ -36,5 +37,6 @@ private:
 
     TonecraftAudioProcessor& proc;
     Source source = Source::playlist;
-    double viewStart = 0.0, viewLen = 1.0, dragAnchor = 0.0;
+    double viewStart = 0.0, viewLen = 1.0, dragAnchor = 0.0, dragCurrent = 0.0;
+    bool hasDragged = false;
 };

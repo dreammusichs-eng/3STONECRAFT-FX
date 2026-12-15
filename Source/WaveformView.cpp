@@ -24,10 +24,10 @@ bool WaveformView::getRegion (double& a, double& b) const
     return e > s + 0.01;
 }
 
-void WaveformView::setRegion (double a, double b)
+void WaveformView::setRegion (double a, double b, bool persistState)
 {
-    if (source == Source::file) proc.setRegion (a, b);
-    else { const double T = total(); proc.setTimelineRegion (a * T, b * T); }
+    if (source == Source::file) proc.setRegion (a, b, persistState);
+    else { const double T = total(); proc.setTimelineRegion (a * T, b * T, persistState); }
 }
 
 void WaveformView::resetRegion()
@@ -161,14 +161,26 @@ void WaveformView::paint (juce::Graphics& g)
                 8, h - 18, w - 16, 16, juce::Justification::centredLeft);
 }
 
-void WaveformView::mouseDown (const juce::MouseEvent& e) { dragAnchor = juce::jlimit (0.0, 1.0, xToFrac ((float) e.x)); }
+void WaveformView::mouseDown (const juce::MouseEvent& e)
+{
+    dragAnchor = dragCurrent = juce::jlimit (0.0, 1.0, xToFrac ((float) e.x));
+    hasDragged = false;
+}
 
 void WaveformView::mouseDrag (const juce::MouseEvent& e)
 {
     if (total() <= 0.0) return;
-    const double f = juce::jlimit (0.0, 1.0, xToFrac ((float) e.x));
-    setRegion (std::min (dragAnchor, f), std::max (dragAnchor, f));
+    dragCurrent = juce::jlimit (0.0, 1.0, xToFrac ((float) e.x));
+    hasDragged = true;
+    setRegion (std::min (dragAnchor, dragCurrent), std::max (dragAnchor, dragCurrent), false);
     repaint();
+}
+
+void WaveformView::mouseUp (const juce::MouseEvent&)
+{
+    if (hasDragged)
+        setRegion (std::min (dragAnchor, dragCurrent), std::max (dragAnchor, dragCurrent), true);
+    hasDragged = false;
 }
 
 void WaveformView::mouseDoubleClick (const juce::MouseEvent&) { resetRegion(); }

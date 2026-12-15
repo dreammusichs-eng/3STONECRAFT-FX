@@ -247,20 +247,26 @@ void TonecraftAudioProcessor::clearFile()
     apvts.state.removeProperty ("regionEnd", nullptr);
 }
 
-void TonecraftAudioProcessor::setRegion (double s, double e)
+void TonecraftAudioProcessor::setRegion (double s, double e, bool persistState)
 {
     filePlayer.setRegion (s, e);
-    apvts.state.setProperty ("regionStart", filePlayer.getRegionStart(), nullptr);
-    apvts.state.setProperty ("regionEnd", filePlayer.getRegionEnd(), nullptr);
+    if (persistState)
+    {
+        apvts.state.setProperty ("regionStart", filePlayer.getRegionStart(), nullptr);
+        apvts.state.setProperty ("regionEnd", filePlayer.getRegionEnd(), nullptr);
+    }
 }
 
-void TonecraftAudioProcessor::setTimelineRegion (double s, double e)
+void TonecraftAudioProcessor::setTimelineRegion (double s, double e, bool persistState)
 {
     if (e < s) std::swap (s, e);
     tlStart.store (std::max (0.0, s));
     tlEnd.store (std::max (0.0, e));
-    apvts.state.setProperty ("tlStart", tlStart.load(), nullptr);
-    apvts.state.setProperty ("tlEnd", tlEnd.load(), nullptr);
+    if (persistState)
+    {
+        apvts.state.setProperty ("tlStart", tlStart.load(), nullptr);
+        apvts.state.setProperty ("tlEnd", tlEnd.load(), nullptr);
+    }
 }
 
 void TonecraftAudioProcessor::restoreExtrasFromState()

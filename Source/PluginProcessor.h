@@ -39,10 +39,10 @@ public:
     // --- ficheiro importado (thread da interface) ---
     juce::String loadFile (const juce::File& file);   // "" se correu bem, ou a mensagem de erro
     void clearFile();
-    void setRegion (double startFrac, double endFrac);
+    void setRegion (double startFrac, double endFrac, bool persistState = true);
 
     // --- região na linha do tempo do host (segundos da playlist/arranjo) ---
-    void setTimelineRegion (double startSec, double endSec);
+    void setTimelineRegion (double startSec, double endSec, bool persistState = true);
     void clearTimelineRegion() { setTimelineRegion (0.0, 0.0); }
     double getTimelineRegionStart() const noexcept { return tlStart.load(); }
     double getTimelineRegionEnd() const noexcept { return tlEnd.load(); }
